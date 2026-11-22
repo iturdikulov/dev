@@ -1,4 +1,4 @@
---cookies-from-browser edge
+--cookies-from-browser firefox
 --format bestvideo[ext=mp4]+bestaudio[ext=m4a]
 --embed-metadata
 --write-subs

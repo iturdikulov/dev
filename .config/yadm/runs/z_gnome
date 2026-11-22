@@ -13,15 +13,39 @@ if [[ "${XDG_CURRENT_DESKTOP:-}" != *GNOME* ]]; then
     log_warn "Not in a GNOME session (XDG_CURRENT_DESKTOP=${XDG_CURRENT_DESKTOP:-unset}); applying settings anyway"
 fi
 
+# Каталоги с .desktop: пользовательский, /usr/share/applications, затем остальные
+# из XDG_DATA_DIRS. Жёсткой пары путей не хватало: закреплённый spotify.desktop
+# лежит в /usr/local/share/applications (сам spotify-client кладёт ярлык в
+# /usr/share/spotify, откуда в меню он не попадает), а flatpak-экспорты
+# приходят тем же XDG_DATA_DIRS.
+application_dirs() {
+    local dir
+    local -a seen=()
+    for dir in "${XDG_DATA_HOME:-$HOME/.local/share}/applications" /usr/share/applications; do
+        [[ " ${seen[*]} " == *" $dir "* ]] && continue
+        seen+=("$dir")
+        printf '%s\n' "$dir"
+    done
+    IFS=: read -r -a data_dirs <<<"${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+    for dir in "${data_dirs[@]}"; do
+        [[ -n "$dir" ]] || continue
+        dir="${dir%/}/applications"
+        [[ " ${seen[*]} " == *" $dir "* ]] && continue
+        seen+=("$dir")
+        printf '%s\n' "$dir"
+    done
+    return 0
+}
+
 desktop_file_path() {
-    local desktop="$1"
-    if [[ -f "$HOME/.local/share/applications/$desktop" ]]; then
-        printf '%s\n' "$HOME/.local/share/applications/$desktop"
-    elif [[ -f "/usr/share/applications/$desktop" ]]; then
-        printf '%s\n' "/usr/share/applications/$desktop"
-    else
-        return 1
-    fi
+    local desktop="$1" dir
+    while IFS= read -r dir; do
+        if [[ -f "$dir/$desktop" ]]; then
+            printf '%s\n' "$dir/$desktop"
+            return 0
+        fi
+    done < <(application_dirs)
+    return 1
 }
 
 set_mime_default() {
@@ -436,31 +460,35 @@ set_input_source_russian() {
     log_info "input-sources -> $target"
 }
 
-find_telegram_desktop() {
-    local candidate path newest="" newest_name=""
+# Ярлыки раннера unity_gui: по одному на версию редактора, а в док нужен ровно
+# один. Берём версию, которую Unity CLI считает дефолтной (unity editors -i,
+# колонка default); если CLI нет — самую новую по версии из имён файлов.
+# StartupWMClass=Unity у этих ярлыков совпадает с wm_class окна, поэтому док
+# склеивает окно с пином (у хабовских versioned-ярлыков там Unity-<версия>).
+find_unity_desktop() {
+    local unity_cli="" version="" newest=""
 
-    for candidate in org.telegram.desktop telegram.desktop; do
-        if desktop_file_path "$candidate" >/dev/null; then
-            printf '%s\n' "$candidate"
-            return 0
-        fi
-    done
-
-    while IFS= read -r path; do
-        [[ -f "$path" ]] || continue
-        if [[ -z "$newest" || "$path" -nt "$newest" ]]; then
-            newest="$path"
-            newest_name="$(basename "$path")"
-        fi
-    done < <(find "$HOME/.local/share/applications" /usr/share/applications -maxdepth 1 \
-        \( -name 'org.telegram.desktop*.desktop' -o -name 'telegram.desktop' \) 2>/dev/null)
-
-    if [[ -n "$newest_name" ]]; then
-        printf '%s\n' "$newest_name"
+    if unity_cli="$(command -v unity 2>/dev/null)"; then
+        version="$("$unity_cli" editors -i --format tsv --no-banner 2>/dev/null |
+            awk -F'\t' '
+                NR == 1 {
+                    for (i = 1; i <= NF; i++) {
+                        if ($i == "version") v = i
+                        if ($i == "default") d = i
+                    }
+                    next
+                }
+                v && d && $d == "true" { print $v; exit }')" || version=""
+    fi
+    if [[ -n "$version" ]] && desktop_file_path "unity-editor-$version.desktop" >/dev/null; then
+        printf 'unity-editor-%s.desktop\n' "$version"
         return 0
     fi
 
-    return 1
+    newest="$(find "$HOME/.local/share/applications" -maxdepth 1 \
+        -name 'unity-editor-*.desktop' -printf '%f\n' 2>/dev/null | sort -V | tail -n 1)"
+    [[ -n "$newest" ]] || return 1
+    printf '%s\n' "$newest"
 }
 
 find_godot_desktop() {
@@ -552,10 +580,12 @@ set_favorite_apps() {
     # Unity Editor намеренно после цифровой группы: метка хоткея в доке берётся
     # из shortcuts.conf, у Unity это буква (Super+U), а вклинивание в середину
     # сдвинуло бы привязанные к местам цифры у krita/nomacs/mpv/spotify.
-    # Берём стабильный ярлык Hub: у versioned-ярлыка StartupWMClass=Unity-<версия>,
-    # и док не склеил бы его с окном wm_class Unity.
-    if desktop_file_path unityhub-unity-editor.desktop >/dev/null; then
-        favorites+=(unityhub-unity-editor.desktop)
+    # Пин — на ярлык редактора из unity_gui, а не на хабовский
+    # unityhub-unity-editor.desktop: у того Exec — сам Hub, и в сетке приложений
+    # он лишний (unity_gui прячет его через NoDisplay).
+    local unity_desktop
+    if unity_desktop="$(find_unity_desktop)"; then
+        favorites+=("$unity_desktop")
     else
         log_warn "Unity Editor desktop not found — skipping pin"
     fi

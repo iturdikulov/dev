@@ -22,10 +22,6 @@ npm_global_ensure --ignore-scripts pi-acp
 
 # Ketch для pi: нативные инструменты ketch_* + research skill вместо MCP (см. plugins/pi в репо ketch)
 pi install git:github.com/1broseidon/ketch
-# Убираем старую MCP-запись, чтобы инструменты не дублировались
-if pi mcp list --json 2>/dev/null | grep -q '"ketch"'; then
-	pi mcp remove ketch
-fi
 
 # Скиллы агентов: ставим и обновляем через npx skills, в yadm не храним.
 # Формат записи: "источник|скилл скилл ...". Повторный add подтягивает свежую версию.

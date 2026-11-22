@@ -174,7 +174,7 @@ $Packages = @(
     'aria2.aria2'
     'GNU.Wget2'
     'AnyDesk.AnyDesk'
-    'LizardByte.Sunshine'
+    'ClassicOldSong.Apollo'
     'WiresharkFoundation.Wireshark'
     'Insecure.Nmap'
     'qBittorrent.qBittorrent'
@@ -300,7 +300,7 @@ if (Get-Command starship -ErrorAction SilentlyContinue) { Invoke-Expression (&st
         Add-Content -Path $profilePath -Value $block -Encoding UTF8
     }
 
-    Write-LogWarn "Sunshine: set the admin password at https://localhost:47990, then pair Moonlight clients"
+    Write-LogWarn "Apolllo: set the admin password at https://localhost:47990, then pair Moonlight clients"
     Write-LogWarn "Wireshark: install Npcap manually (https://npcap.com) - the free edition has no silent installer"
 }
 

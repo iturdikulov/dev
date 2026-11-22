@@ -1,0 +1,392 @@
+#!/usr/bin/env bash
+
+source "$(dirname -- "${BASH_SOURCE[0]}")/utils.sh"
+
+# Unity Hub (GUI) and the standalone Unity CLI, plus a visible desktop entry per installed Editor so
+# an Editor starts straight from the app grid without the Hub.
+#
+# The Hub's own versioned entries (`unityhub-unity-editor-<version>.desktop`) are hidden
+# (NoDisplay=true) and Hub regenerates them; ours live beside them under a different name and carry
+# an X-Unity-Runner marker, which is what the stale sweep looks for.
+#
+# A directly launched Editor reuses the license already activated through the Hub (`unity auth
+# login` does the same without it): every Editor ships its own Unity.Licensing.Client.
+#
+# UNITY_EDITORS="lts 6000.3.21f1"  also installs those Editors through the CLI (tens of GB,
+#                                  skipped by default).
+# UNITY_CLI_VERSION=1.0.1          pins the CLI version; unset, an already installed CLI is kept.
+
+unity_keyring="/usr/share/keyrings/Unity_Technologies_ApS.gpg"
+unity_keyring_url="https://hub.unity3d.com/linux/keys/public"
+unity_source="/etc/apt/sources.list.d/unityhub.sources"
+unity_cli_installer_url="https://unity.com/install.sh"
+unity_icon="$HOME/.local/bin/icons/unity-editor.png"
+applications_dir="$HOME/.local/share/applications"
+editors_root_default="$HOME/Unity/Hub/Editor"
+
+## Temporary files
+# Both downloads go through a temp file owned by this process, so a failure anywhere below leaves
+# nothing behind. The array is filled at the call site and not in a helper: a subshell would lose
+# the append.
+tmp_files=()
+cleanup_tmp_files() {
+    ((${#tmp_files[@]})) || return 0
+    rm -f -- "${tmp_files[@]}"
+}
+trap cleanup_tmp_files EXIT
+
+## PATH
+# PATH is declared in exactly two files: ~/.shpaths for every shell and
+# ~/.config/environment.d/60-path.conf for the GUI session. Both already carry ~/.local/bin, which is
+# where the CLI lands by default, so this section only covers the caller that never sourced a
+# profile — and the non-default layout below, which no list knows about.
+# UNITY_CLI_HOME switches the installer to a `$UNITY_CLI_HOME/bin` layout; a binary installed there
+# is what this run has to find, the persistent list stays the user's business.
+unity_cli_bin="$HOME/.local/bin"
+if [[ -n "${UNITY_CLI_HOME:-}" ]]; then
+    unity_cli_bin="$UNITY_CLI_HOME/bin"
+fi
+case ":$PATH:" in
+*":$unity_cli_bin:"*) ;;
+*) export PATH="$unity_cli_bin:$PATH" ;;
+esac
+
+install_packages ca-certificates curl
+
+## Unity Hub
+# Hub is apt-only on Linux; the docs' deb822 stanza is used as published. The key is stored in the
+# armoured form it is served in: apt detects PGP armour in Signed-By, and the existing setup on this
+# machine already points at this path, so dearmouring into a second keyring would buy nothing.
+unity_source_content="Types: deb
+URIs: https://hub.unity3d.com/linux/repos/deb
+Suites: stable
+Components: main
+Signed-By: $unity_keyring"
+hub_repo_changed=0
+
+if [[ ! -s "$unity_keyring" ]]; then
+    log_info "Adding Unity Hub APT key..."
+    sudo install -m 0755 -d /usr/share/keyrings
+    key_tmp="$(mktemp)"
+    tmp_files+=("$key_tmp")
+    curl -fsSL "$unity_keyring_url" -o "$key_tmp" ||
+        { log_error "Failed to download $unity_keyring_url"; exit 1; }
+    sudo install -m 0644 "$key_tmp" "$unity_keyring"
+    hub_repo_changed=1
+else
+    log_info "Unity Hub APT key is already installed"
+fi
+
+if [[ ! -f "$unity_source" ]] || [[ "$(<"$unity_source")" != "$unity_source_content" ]]; then
+    log_info "Writing Unity Hub APT repository: $unity_source"
+    printf '%s\n' "$unity_source_content" | sudo tee "$unity_source" >/dev/null
+    hub_repo_changed=1
+else
+    log_info "Unity Hub APT repository is already configured"
+fi
+
+# install_packages refreshes the index at most once a day and would skip a repository added just
+# now; dropping the stamp makes it refresh exactly once instead of adding a second apt-get update.
+if ((hub_repo_changed)); then
+    rm -f -- "$APT_UPDATE_STAMP"
+fi
+
+install_packages unityhub
+
+## Unity CLI
+# Headless manager for Editors and modules: `unityhub --headless` is gone since Hub 4, the Hub
+# points at this standalone binary instead. Editors installed through it land under
+# `unity install-path`, which is what the desktop entries later read.
+unity_cli_pin="${UNITY_CLI_VERSION:-}"
+unity_cli_installed="$(UNITY_NO_BANNER=1 unity --version 2>/dev/null | head -n 1 || true)"
+
+if [[ -n "$unity_cli_installed" ]] &&
+    [[ -z "$unity_cli_pin" || "$unity_cli_installed" == "$unity_cli_pin" ]]; then
+    log_info "Unity CLI $unity_cli_installed is already installed"
+else
+    log_info "Installing Unity CLI${unity_cli_pin:+ $unity_cli_pin}..."
+    cli_installer="$(mktemp)"
+    tmp_files+=("$cli_installer")
+    curl -fsSL "$unity_cli_installer_url" -o "$cli_installer" ||
+        { log_error "Failed to download $unity_cli_installer_url"; exit 1; }
+
+    # The installer reads UNITY_CLI_VERSION / UNITY_CLI_HOME / UNITY_CLI_CHANNEL from the
+    # environment. SHELL=/bin/sh is deliberate. Its PATH step appends its own snippet to
+    # ~/.zshrc / ~/.bashrc, because it only trusts a startup file that literally names
+    # `.local/bin` — and ours name none: the directory comes from ~/.shpaths, which the snippet
+    # would duplicate as a third declaration next to environment.d/60-path.conf. Under /bin/sh no
+    # branch of its configure_shell_path fires, and the directory is on PATH anyway.
+    if ! SHELL=/bin/sh UNITY_CLI_VERSION="$unity_cli_pin" bash "$cli_installer"; then
+        log_error "Unity CLI installer failed"
+        exit 1
+    fi
+
+    if ! command_exists unity; then
+        log_error "Unity CLI is still not on PATH after install (expected $unity_cli_bin/unity)"
+        exit 1
+    fi
+fi
+
+## Editors (opt-in)
+unity_editor_installed() {
+    local wanted=$1
+
+    unity editors -i --format tsv --no-banner 2>/dev/null |
+        awk -F'\t' -v wanted="$wanted" '
+            NR == 1 {
+                for (i = 1; i <= NF; i++) {
+                    if ($i == "version") version = i
+                    if ($i == "alias") alias = i
+                }
+                next
+            }
+            (version && $version == wanted) || (alias && $alias == wanted) { found = 1 }
+            END { exit !found }'
+}
+
+# Only exact versions and aliases can be recognised here, so `lts` always reaches `unity install`.
+# An already installed Editor makes that command exit 6 instead of no-opping, which must not stop
+# the desktop entries below from being written.
+for unity_editor in ${UNITY_EDITORS:-}; do
+    if unity_editor_installed "$unity_editor"; then
+        log_info "Unity Editor $unity_editor is already installed"
+        continue
+    fi
+    log_info "Installing Unity Editor $unity_editor..."
+    if ! unity install "$unity_editor" --yes --accept-eula --set-default; then
+        log_warn "unity install $unity_editor failed — skipping it"
+    fi
+done
+
+## Desktop entries
+# Editors from the Hub registry, one `<version>\t<binary>` row each. Falls back to the disk when the
+# registry knows none, which is how an Editor installed outside the Hub still gets an entry
+# (`unity editors add <path>` is the documented way to register one). Exits non-zero when the list
+# is unknown rather than empty, so the caller keeps the existing entries instead of sweeping them
+# away.
+collect_editors() {
+    local listed rows="" registry_answered=0
+
+    if listed="$(unity editors -i --format tsv --no-banner 2>/dev/null)"; then
+        registry_answered=1
+        # Columns are matched by header name, as Unity's CLI reference asks: `location` has already
+        # moved once and is not the last column. One row per version keeps the entry name stable
+        # when the same version is installed for two architectures.
+        rows="$(awk -F'\t' '
+            NR == 1 {
+                for (i = 1; i <= NF; i++) {
+                    if ($i == "version") version = i
+                    if ($i == "location") location = i
+                    if ($i == "alias") alias = i
+                }
+                if (!version || !location) exit 1
+                next
+            }
+            version && location && $version != "" && !seen[$version]++ {
+                printf "%s\t%s\t%s\n", $version, $location, alias ? $alias : ""
+            }' <<<"$listed")" || return 1
+    fi
+
+    if [[ -z "$rows" ]]; then
+        rows="$(scan_editors_on_disk)" || rows=""
+    fi
+
+    printf '%s' "$rows"
+    # An empty answer is trustworthy only when the registry gave it; a silent CLI and an empty disk
+    # mean "unknown", not "no Editors".
+    if ((registry_answered)); then
+        return 0
+    fi
+    [[ -n "$rows" ]]
+}
+
+scan_editors_on_disk() {
+    # `unity install-path --set` moves the root, so the configured one is asked for first.
+    local root="${editors_root_default}" configured
+    configured="$(unity install-path --format tsv --no-banner 2>/dev/null |
+        awk -F'\t' '$1 == "path" { print $2; found = 1 } END { exit !found }')" || configured=""
+    [[ -n "$configured" ]] && root="$configured"
+
+    local binary version found=1
+    for binary in "$root"/*/Editor/Unity; do
+        [[ -x "$binary" ]] || continue
+        version="$(basename -- "$(dirname -- "$(dirname -- "$binary")")")"
+        printf '%s\t%s\t\n' "$version" "$binary"
+        found=0
+    done
+    return "$found"
+}
+
+# The app grid and the dock show a single ellipsized line, and `Unity Editor 6000.3.21f1` does not
+# fit one. An entry is therefore labelled with the release line instead: `Unity 6.3`. The CLI's
+# `alias` column already spells 6000.x as 6.x, the same mapping is applied to the disk fallback where
+# no alias exists.
+unity_line() {
+    local version=$1 alias_of_version=${2:-} text major minor rest
+    text="${alias_of_version:-$version}"
+    IFS=. read -r major minor rest <<<"$text"
+    [[ -n "$minor" ]] || minor=""
+    if [[ "$major" == "6000" ]]; then
+        major=6
+    fi
+    if [[ -n "$minor" ]]; then
+        printf '%s.%s\n' "$major" "$minor"
+    else
+        printf '%s\n' "$major"
+    fi
+}
+
+## Icon
+# The coloured Editor artwork, not the 24x24 monochrome glyph under assets/icons: that one has no
+# fill and renders as a dark blob in the app grid. Hub drops the picture into the user icon theme
+# when it writes its own entries, and the package carries the same logo for a machine where Hub has
+# never run. A copy in ~/.local/bin/icons keeps the entry independent of theme caches.
+unity_icon_source=""
+for unity_icon_candidate in \
+    "$HOME/.local/share/icons/hicolor/512x512/apps/unityhub-unity-editor.png" \
+    "$HOME/.local/share/icons/hicolor/256x256/apps/unityhub-unity-editor.png" \
+    "$HOME/.local/share/icons/hicolor/128x128/apps/unityhub-unity-editor.png" \
+    "/usr/lib/unityhub/assets/images/unity6-editor-logo.png"; do
+    if [[ -f "$unity_icon_candidate" ]]; then
+        unity_icon_source="$unity_icon_candidate"
+        break
+    fi
+done
+
+if [[ -n "$unity_icon_source" ]] &&
+    { [[ ! -f "$unity_icon" ]] || [[ "$unity_icon_source" -nt "$unity_icon" ]]; }; then
+    ensure_directory "$(dirname -- "$unity_icon")"
+    cp "$unity_icon_source" "$unity_icon"
+fi
+unity_icon_value="$unity_icon"
+[[ -f "$unity_icon" ]] || unity_icon_value="unityhub"
+
+ensure_directory "$applications_dir"
+# The Editor's window class is `Unity` for every version — Hub's per-version entries declare
+# `Unity-<version>` and therefore never merge with the running window in the dock. StartupNotify
+# lets the dock tie the window to the entry that launched it.
+declare -A unity_entries=()
+editors_listing=""
+editors_enumerated=0
+
+if editors_listing="$(collect_editors)"; then
+    editors_enumerated=1
+else
+    editors_listing=""
+    log_warn "Cannot list Unity Editors — existing desktop entries are left untouched"
+fi
+
+# z_gnome's dock_icons.py rewrites Icon= of a pinned entry to a copy in its dash-aligned theme, and
+# both values are valid pictures. Such an Icon is respected — an entry that differs from the wanted
+# one only in that line is left alone, so the two runners stop overwriting each other. Any other
+# Icon value is ours to fix, which is how a stale icon path gets replaced.
+entry_is_current() {
+    local path=$1 expected=$2 current_icon
+
+    [[ -f "$path" ]] || return 1
+    current_icon="$(sed -n 's/^Icon=//p' "$path")"
+    case "$current_icon" in
+    "$HOME/.local/share/icons/"* | /usr/share/icons/*)
+        expected="$(printf '%s\n' "$expected" | sed '/^Icon=/d')"
+        [[ "$(sed '/^Icon=/d' "$path")" == "$expected" ]]
+        ;;
+    *)
+        [[ "$(<"$path")" == "$expected" ]]
+        ;;
+    esac
+}
+
+entries_changed=0
+
+# Two patch releases of the same line would get identical labels, so a label shared by more than one
+# Editor keeps the patch version to stay distinguishable.
+declare -A line_counts=()
+while IFS=$'\t' read -r editor_version editor_binary editor_alias; do
+    [[ -n "$editor_version" ]] || continue
+    editor_line="$(unity_line "$editor_version" "$editor_alias")"
+    line_counts["$editor_line"]=$(( ${line_counts["$editor_line"]:-0} + 1 ))
+done <<<"$editors_listing"
+
+while IFS=$'\t' read -r editor_version editor_binary editor_alias; do
+    [[ -n "$editor_version" && -n "$editor_binary" ]] || continue
+    if [[ ! -x "$editor_binary" ]]; then
+        log_warn "Editor $editor_version is registered but not executable: $editor_binary"
+        continue
+    fi
+
+    editor_line="$(unity_line "$editor_version" "$editor_alias")"
+    entry_label="$editor_line"
+    if (( ${line_counts["$editor_line"]:-1} > 1 )); then
+        entry_label="${editor_alias:-$editor_version}"
+    fi
+
+    entry_name="unity-editor-$editor_version.desktop"
+    unity_entries["$entry_name"]=1
+    entry_content="[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Unity $entry_label
+GenericName=Unity Editor
+Comment=Unity Editor $editor_version (launches without the Hub)
+Keywords=Unity Editor;unity;editor;${editor_version};${editor_alias}
+Exec=\"$editor_binary\"
+TryExec=$editor_binary
+Icon=$unity_icon_value
+Terminal=false
+PrefersNonDefaultGPU=true
+Categories=Development;IDE;
+StartupNotify=true
+StartupWMClass=Unity
+X-Unity-Runner=unity_gui"
+
+    if ! entry_is_current "$applications_dir/$entry_name" "$entry_content"; then
+        log_info "Writing desktop entry: $entry_name"
+        printf '%s\n' "$entry_content" >"$applications_dir/$entry_name"
+        entries_changed=1
+    fi
+done <<<"$editors_listing"
+
+## Hub's duplicate launcher
+# Hub also writes `unityhub-unity-editor.desktop`, whose Exec is the Hub itself: in the app grid it
+# duplicates `unityhub.desktop`, so a "unity" search returns one entry too many. The file stays on
+# disk — z_gnome pins it for the dock, and a hidden entry keeps launching — and is hidden instead.
+# Hub may rewrite it, so the key is re-applied on every run.
+hub_editor_entry="$applications_dir/unityhub-unity-editor.desktop"
+if [[ -f "$hub_editor_entry" ]]; then
+    hidden_entry="$(mktemp)"
+    tmp_files+=("$hidden_entry")
+    sed -e '/^NoDisplay=/d' -e '/^\[Desktop Entry\]/a NoDisplay=true' "$hub_editor_entry" >"$hidden_entry"
+    if [[ "$(<"$hub_editor_entry")" != "$(<"$hidden_entry")" ]]; then
+        log_info "Hiding Hub's duplicate launcher: $(basename -- "$hub_editor_entry")"
+        cat "$hidden_entry" >"$hub_editor_entry"
+        entries_changed=1
+    fi
+fi
+
+# A sweep needs a trustworthy list: with no answer from the CLI the entries are kept, and the
+# runner's marker keeps the sweep away from anything written by hand or by the Hub.
+if ((editors_enumerated)); then
+    for existing_entry in "$applications_dir"/unity-editor-*.desktop; do
+        [[ -e "$existing_entry" ]] || continue
+        existing_name="$(basename -- "$existing_entry")"
+        [[ -n "${unity_entries[$existing_name]:-}" ]] && continue
+        grep -qx 'X-Unity-Runner=unity_gui' "$existing_entry" || continue
+        log_info "Removing stale desktop entry: $existing_name"
+        rm -f -- "$existing_entry"
+        entries_changed=1
+    done
+fi
+
+if ((entries_changed)); then
+    if command_exists update-desktop-database; then
+        update-desktop-database "$applications_dir"
+    else
+        log_warn "update-desktop-database is missing (desktop-file-utils); the menu cache stays stale"
+    fi
+fi
+
+if ((${#unity_entries[@]} == 0)) && ((editors_enumerated)); then
+    log_warn "No Unity Editor installed — no desktop entries created (use UNITY_EDITORS or the Hub)"
+elif ((${#unity_entries[@]})); then
+    log_info "Unity Editor entries available: ${!unity_entries[*]}"
+fi

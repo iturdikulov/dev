@@ -9,6 +9,14 @@
         "blender-mcp"
       ],
       "description": "Официальный Blender Lab MCP: Python API Blender, сцена, документация"
+    },
+    "cruma": {
+      "command": "/opt/cruma/cruma",
+      "args": [
+        "mcp"
+      ],
+      "description": "Cruma: просмотр, редактирование, съёмка и экспорт мира клиента Lineage II",
+      "timeout": 180
     }
   }
 }

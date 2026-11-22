@@ -2,20 +2,40 @@
 
 source "$(dirname -- "${BASH_SOURCE[0]}")/utils.sh"
 
+spotify_desktop_src="/usr/share/spotify/spotify.desktop"
+spotify_desktop="$HOME/.local/share/applications/spotify.desktop"
+
 if package_installed spotify-client; then
     log_info "Spotify is already installed"
-    exit 0
+else
+    install_packages ca-certificates curl gnupg
+
+    sudo install -m 0755 -d /etc/apt/keyrings
+    curl -fsSL https://download.spotify.com/debian/pubkey_5384CE82BA52C83A.asc \
+        | gpg --dearmor \
+        | sudo tee /etc/apt/trusted.gpg.d/spotify.gpg >/dev/null
+
+    echo "deb https://repository.spotify.com stable non-free" \
+        | sudo tee /etc/apt/sources.list.d/spotify.list >/dev/null
+
+    sudo apt update
+    install_packages spotify-client
 fi
 
-install_packages ca-certificates curl gnupg
-
-sudo install -m 0755 -d /etc/apt/keyrings
-curl -fsSL https://download.spotify.com/debian/pubkey_5384CE82BA52C83A.asc \
-    | gpg --dearmor \
-    | sudo tee /etc/apt/trusted.gpg.d/spotify.gpg >/dev/null
-
-echo "deb https://repository.spotify.com stable non-free" \
-    | sudo tee /etc/apt/sources.list.d/spotify.list >/dev/null
-
-sudo apt update
-install_packages spotify-client
+# spotify-client ships its launcher as /usr/share/spotify/spotify.desktop — outside every
+# applications/ directory, so the menu never lists it and the dock pin has nothing to resolve. A
+# user-level copy shadows a system one and needs no root. It is refreshed only when the packaged
+# file is newer: z_gnome's dock_icons.py rewrites Icon= of a pinned entry that names its icon by
+# absolute path, and a blind copy would undo that.
+if [[ ! -f "$spotify_desktop_src" ]]; then
+    log_warn "Missing $spotify_desktop_src — no desktop entry created"
+elif [[ ! -f "$spotify_desktop" ]] || [[ "$spotify_desktop_src" -nt "$spotify_desktop" ]]; then
+    ensure_directory "$(dirname -- "$spotify_desktop")"
+    log_info "Installing desktop entry: $spotify_desktop"
+    install -m 644 "$spotify_desktop_src" "$spotify_desktop"
+    if command_exists update-desktop-database; then
+        update-desktop-database "$(dirname -- "$spotify_desktop")"
+    fi
+else
+    log_info "Desktop entry is already installed: $spotify_desktop"
+fi
