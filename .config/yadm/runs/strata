@@ -5,20 +5,25 @@ set -euo pipefail
 # shellcheck source=runs/utils.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/utils.sh"
 
-# Strata LLM day-1 launcher (Qwen3.8-Flash-Next ISTA IQ2_XS).
+# Strata LLM day-1 launcher (Qwen3.8-Flash-Next Unsloth UD-Q4_K_XL, 256K).
 # Standalone yadm runner — not called from _ai.
 # Bare invoke (= no args) runs full install. systemd uses: …/strata start
 #
 # Env (optional overrides):
 #   STRATA_PRESET     preset name (default: day1)
 #   STRATA_PORT       API port (default: 8081)
-#   STRATA_CONTEXT    32k|64k|128k|… (default: 128k)
-#   STRATA_PARALLEL   concurrent slots (default: 2)
+#   STRATA_FAMILY     qwen|swift|coder|unsloth|gyro|nvfp4 (default: unsloth)
+#   STRATA_MODEL      size within the family (default: UD-Q4_K_XL)
+#   STRATA_CONTEXT    32k|64k|128k|256k|… (default: 256k = the model's trained window)
+#   STRATA_PARALLEL   concurrent slots (default: 1 — a second slot takes ~1.9 GiB of VRAM away
+#                     from the expert cache, which costs more than it gains for single-user work)
 #   STRATA_VISION     off|on|gpu|cpu (default: cpu)
 #   STRATA_DRAFTING   auto|mtp|dflash2|off (default: mtp)
 #   STRATA_ACCESS     local|lan|… (default: lan)
 #   STRATA_DATA_DIR   model library (default: /opt/models)
 #   STRATA_VRAM_RESERVE_MIB  VRAM kept free for other programs, MiB (default: 1600; engine default 700)
+#   STRATA_ESP_VECTOR control vector for the experimental speed projection (default: the one in the
+#                     installed bundle; empty = off)
 #   STRATA_TUNE       quick|thorough|skip (default: quick; reused after first measure)
 #   STRATA_API_KEY    or file ~/.config/strata/api.key / EnvironmentFile
 
@@ -33,16 +38,22 @@ readonly key_file="${config_dir}/api.key"
 
 readonly preset_name="${STRATA_PRESET:-day1}"
 readonly port="${STRATA_PORT:-8081}"
-readonly context="${STRATA_CONTEXT:-128k}"
-readonly parallel="${STRATA_PARALLEL:-2}"
+readonly context="${STRATA_CONTEXT:-256k}"
+readonly parallel="${STRATA_PARALLEL:-1}"
 readonly vision="${STRATA_VISION:-cpu}"
 readonly drafting="${STRATA_DRAFTING:-mtp}"
 readonly access="${STRATA_ACCESS:-lan}"
 readonly data_dir="${STRATA_DATA_DIR:-/opt/models}"
-readonly family="${STRATA_FAMILY:-qwen}"
-readonly model="${STRATA_MODEL:-iq2_xs}"
+readonly family="${STRATA_FAMILY:-unsloth}"
+readonly model="${STRATA_MODEL:-UD-Q4_K_XL}"
 readonly vram_reserve_mib="${STRATA_VRAM_RESERVE_MIB:-2812}"
 readonly tune_mode="${STRATA_TUNE:-quick}"
+
+# Experimental speed projection (ESP): the bundle's control vector, found by glob because the version folder
+# changes on `strata update`. It removes one direction (the refusal direction) from every hyper-connection
+# stream after layers 4-44 — a safety behaviour, so it is passed explicitly and only when the file exists.
+esp_vector="${STRATA_ESP_VECTOR:-$(ls -1d "${HOME}"/.local/share/strata/terminal/*/data/experimental-speed-projection/*experimental-speed-projection.gguf 2>/dev/null | sort -V | tail -1)}"
+readonly esp_vector
 
 ensure_key() {
 	ensure_directory "$config_dir"
@@ -80,6 +91,8 @@ launch_args() {
 		--mtp on
 		--tune "$tune_mode"
 		--set "vram-reserve-mib=${vram_reserve_mib}"
+		# L3-prefetched expert reads: +5.8% decode on an RTX 3090 in docs/DETAILS.md, answers bit-identical
+		--set STRATA_L3_PF=1
 		--access "$access"
 		--port "$port"
 		--data-dir "$data_dir"
@@ -88,6 +101,15 @@ launch_args() {
 		--yes
 		--no-tui
 	)
+	# ESP: --control-vector-layer-range takes two values; launch --set splits "4 44" into "4", "44".
+	if [[ -n "$esp_vector" ]]; then
+		args+=(
+			--set "control-vector-scaled=${esp_vector}:1.0"
+			--set "control-vector-layer-range=4 44"
+			--set "cvec-mode=project"
+			--set "cvec-dir=per-layer"
+		)
+	fi
 	printf '%s\n' "${args[@]}"
 }
 

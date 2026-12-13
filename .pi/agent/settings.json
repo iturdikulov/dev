@@ -15,7 +15,6 @@
     "claude-bridge/claude-haiku-5-5",
     "claude-bridge/claude-opus-5-5",
     "claude-bridge/claude-sonnet-5-5",
-    "strata/iq2_xs",
     "commandcode/deepseek/deepseek-v4.1-flash-ultrafast",
     "commandcode/moonshotai/Kimi-K3.1-Pro",
     "commandcode/minimax/minimax-m3.1-flash",
@@ -25,7 +24,8 @@
     "commandcode/tencent/hy3-paid",
     "commandcode/Qwen/Qwen3.8-27B",
     "commandcode/inclusionai/ling-3.1-flash",
-    "commandcode/stealth/glyph-cluster:free"
+    "commandcode/stealth/glyph-cluster:free",
+    "strata/UD-Q4_K_XL"
   ],
   "extensionChangelogVersions": {
     "{\"source\":\"vendor/pi-cursor-provider\",\"scope\":\"user\"}": "0.1.5",
@@ -35,8 +35,8 @@
   "defaultThinkingLevel": "medium",
   "compaction": {
     "enabled": true,
-    "reserveTokens": 64644,
+    "reserveTokens": 127144,
     "keepRecentTokens": 4000
   },
-  "hideThinkingBlock": false
+  "hideThinkingBlock": true
 }

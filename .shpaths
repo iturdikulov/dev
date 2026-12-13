@@ -27,9 +27,9 @@ addToPathFront() {
     export PATH
 }
 
-# Front to back, the result is: ~/.local/bin, nvm-current, npm-global, ~/az, the az sandbox helpers,
-# ~/.local/scripts, scrcpy, cling, ~/.local/go/bin, nnn plugins, ~/.local/tmux/bin, ~/scripts,
-# /usr/local/go/bin, ~/.cargo/bin, /usr/sbin, then whatever the login environment brought,
+# Front to back, the result is: ~/.local/bin, nvm-current, ~/yandex-cloud/bin, npm-global, ~/az, the
+# az sandbox helpers, ~/.local/scripts, scrcpy, cling, ~/.local/go/bin, nnn plugins, ~/.local/tmux/bin,
+# ~/scripts, /usr/local/go/bin, ~/.cargo/bin, /usr/sbin, then whatever the login environment brought,
 # then ~/.dotnet/tools and ~/.lmstudio/bin. Every call prepends, hence the calls below read as that
 # order reversed. Directories that do not exist are skipped — a dead entry costs a failed lookup on
 # every command — so this list is a superset of what any given machine gets.
@@ -51,6 +51,9 @@ if [ -d "$HOME/az" ]; then
     addToPathFront "$HOME/az"
 fi
 [ -d "$HOME/.local/share/npm-global/bin" ] && addToPathFront "$HOME/.local/share/npm-global/bin"
+# Installer default, kept here instead of a `source path.bash.inc` in .zshrc so that bash, GUI
+# sessions and systemd units see yc too.
+[ -d "$HOME/yandex-cloud/bin" ] && addToPathFront "$HOME/yandex-cloud/bin"
 # Symlink kept in step with the default node version by runs/07_node; a shell cannot work out the
 # versioned path itself, so this is the portable form of the nvm bin directory.
 [ -d "$HOME/.local/share/nvm-current/bin" ] && addToPathFront "$HOME/.local/share/nvm-current/bin"

@@ -113,6 +113,10 @@ alias py='python3'
 alias python='python3'
 alias ipy='ipython'
 
+# Yandex Cloud: stage остаётся default; prod — отдельный профиль
+alias yc_prod='yc --profile prod'
+alias yc_stage='yc --profile default'
+
 git-submodule-hide() {
   local path="${1%/}/"
   echo "$path" >> .git/info/exclude
@@ -377,7 +381,7 @@ pomo_bg() {
     disown
 }
 
-alias tun2proxy='sudo /home/inom/.cargo/bin/tun2proxy-bin --setup --proxy "socks5://192.168.1.1:10808" --dns-addr 77.88.88.8 --dns virtual'
+alias tun2proxy='sudo $HOME/.cargo/bin/tun2proxy-bin --setup --proxy "socks5://192.168.1.1:10808" --dns-addr 77.88.88.8 --dns virtual'
 
 # Yandex Cloud CLI is installed by ~/.config/yadm/runs/yc.
 [ -f "$HOME/.local/completion.zsh.inc" ] && source "$HOME/.local/completion.zsh.inc"
@@ -463,3 +467,8 @@ if (( $+commands[task] )); then
   # ветки для switch:/branches:/push: — az-completion.zsh (source выше)
   (( $+functions[_az_install_task_branch_completion] )) && _az_install_task_branch_completion
 fi
+
+# Installer default lives at ~/yandex-cloud; its bin/ is on PATH through ~/.shpaths, so only the
+# completion is sourced here.
+[ -f "$HOME/yandex-cloud/completion.zsh.inc" ] && source "$HOME/yandex-cloud/completion.zsh.inc"
+

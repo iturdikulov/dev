@@ -7,18 +7,31 @@ YC_INSTALLER_URL=https://storage.yandexcloud.net/yandexcloud-yc/install.sh
 check_not_root
 check_home_set
 
-YC_INSTALL_DIR="$HOME/.local"
+# The installer's own default (-i defaults to $HOME/yandex-cloud). The same path is listed in
+# ~/.shpaths and ~/.config/environment.d/60-path.conf, and ~/.zshrc sources completion.zsh.inc
+# from it — change all four together.
+YC_INSTALL_DIR="$HOME/yandex-cloud"
+YC_BIN="$YC_INSTALL_DIR/bin/yc"
+
 install_packages curl
 
-log_info "Installing Yandex Cloud CLI to ${YC_INSTALL_DIR}/bin"
+log_info "Installing Yandex Cloud CLI to ${YC_BIN}"
 installer=$(mktemp)
 trap 'rm -f -- "$installer"' EXIT
 curl -fsSL -o "$installer" "$YC_INSTALLER_URL"
+# -n: leave rc files alone. The installer appends absolute `source '...'` lines there and knows
+# nothing about ~/.shpaths.
 bash "$installer" -i "$YC_INSTALL_DIR" -n
 
-if [[ ! -x "$YC_INSTALL_DIR/bin/yc" ]]; then
-    log_error "Yandex Cloud CLI was not installed to ${YC_INSTALL_DIR}/bin/yc"
+if [[ ! -x "$YC_BIN" ]]; then
+    log_error "Yandex Cloud CLI was not installed to ${YC_BIN}"
     exit 1
 fi
 
-"$YC_INSTALL_DIR/bin/yc" version
+# Written unconditionally: the installer generates completion only for the shell it ran under, and
+# the file goes stale after an upgrade, while zsh picks it up through ~/.zshrc.
+"$YC_BIN" completion zsh >"${YC_INSTALL_DIR}/completion.zsh.inc"
+log_info "zsh completion written to ${YC_INSTALL_DIR}/completion.zsh.inc"
+
+"$YC_BIN" version
+log_info "PATH comes from ~/.shpaths (shells) and 60-path.conf (GUI units); no rc edits needed"
